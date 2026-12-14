@@ -1,0 +1,37 @@
+
+__pycache__/
+*.pyc
+*.pth
+.venv/
+
+# Generated MATLAB data and trained checkpoints
+MATLAB/dataset/
+MATLAB/roc_conditions/
+Python/cooperative_data/
+MATLAB/matlab_log.txt
+MATLAB/matlab_err.txt
+Python/*.mdl
+
+# Generated numerical output; keep PNG report figures visible in the repository
+results/*.json
+results/*.csv
+results/cooperative/quick/
+results/cooperative/smoke/
+results/cooperative/full/seeds/
+results/cooperative/full/*.json
+results/cooperative/full/*.csv
+
+# Reference results accompanying the submitted cooperative figures
+!results/cooperative/full/metrics.json
+!results/cooperative/full/fixed_pfa.csv
+!results/cooperative/full/reporting_error.csv
+!results/cooperative/full/reporting_error_recalibrated.csv
+!results/cooperative/full/runtime.csv
+!results/cooperative/full/tradeoff_summary.csv
+!results/cooperative/full/multiseed_fixed_pfa.csv
+
+# Local archive copy of the project
+Deep-Learning-based-Spectrum-Sensing.zip
+
+# Reference paper is not redistributed with the source repository
+Spectrum Sensing for Cognitive Radio Based on Feature Extraction and Deep Learning.pdf
