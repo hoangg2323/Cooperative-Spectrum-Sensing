@@ -1,4 +1,6 @@
 """Train one local SmallConNet and evaluate cooperative fusion at global Pfa."""
+import argparse
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -8,12 +10,14 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from cooperative_data import PROFILES, generate
 from models.small_connet import SmallConNet
 
 RESULTS_ROOT = Path(__file__).resolve().parents[1] / 'results' / 'cooperative'
 KS = (1, 2, 4, 8)
 HARD = ('or', 'and', 'majority')
 METHODS = HARD + ('average',)
+TARGET_PFA = 0.1
 SPLIT_SEED = 2026
 
 def load_split(folder: Path, snr: int, split: str) -> dict:
@@ -169,3 +173,80 @@ def decisions(scores: np.ndarray, rule: str, threshold: float) -> np.ndarray:
     if rule == 'average':
         return scores.mean(axis=1) > threshold
     return fused(scores > threshold, rule)
+
+def calibrate(cal0: np.ndarray, rule: str, target: float = TARGET_PFA) -> tuple:
+    source = cal0.mean(axis=1) if rule == 'average' else cal0.ravel()
+    candidates = np.r_[np.nextafter(float(source.min()), -np.inf),
+                       np.unique(source), float(source.max())]
+    lo, hi = 0, len(candidates) - 1
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if decisions(cal0, rule, candidates[mid]).mean() > target:
+            lo = mid
+        else:
+            hi = mid
+    possible = [(float(candidates[i]), float(decisions(cal0, rule, candidates[i]).mean()))
+                for i in (lo, hi)]
+    return min(possible, key=lambda item: (abs(item[1] - target), item[1] > target))
+
+def roc_curve(cal0: np.ndarray, test0: np.ndarray, test1: np.ndarray, rule: str) -> dict:
+    source = cal0.mean(axis=1) if rule == 'average' else cal0.ravel()
+    thresholds = np.unique(np.r_[np.nextafter(float(source.min()), -np.inf),
+                                 np.quantile(source, np.linspace(0, 1, 101)),
+                                 float(source.max())])
+    fpr = [float(decisions(test0, rule, float(t)).mean()) for t in thresholds]
+    tpr = [float(decisions(test1, rule, float(t)).mean()) for t in thresholds]
+    return {'threshold': thresholds.tolist(), 'pfa': fpr, 'pd': tpr}
+
+def evaluate(profile: str = 'full', regenerate: bool = False, retrain: bool = False,
+             training_seed: int = 2026, checkpoint_dir: Path | None = None,
+             output_dir: Path | None = None) -> Path:
+    folder = generate(profile, overwrite=regenerate)
+    meta = json.loads((folder / 'metadata.json').read_text(encoding='utf-8'))
+    snrs = meta['snrs']
+    model, device, training_info = train_model(
+        folder, snrs, profile != 'full', retrain, training_seed, checkpoint_dir)
+    output = RESULTS_ROOT / profile if output_dir is None else Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    rows, curves = [], {}
+    for snr in snrs:
+        cal = load_split(folder, snr, 'cal')
+        test = load_split(folder, snr, 'test')
+        cal_scores = dict(zip(('ed', 'dl'), local_scores(cal['h0'], model, device)))
+        test0_scores = dict(zip(('ed', 'dl'), local_scores(test['h0'], model, device)))
+        test1_scores = dict(zip(('ed', 'dl'), local_scores(test['h1'], model, device)))
+        for detector in ('ed', 'dl'):
+            c0, t0, t1 = cal_scores[detector], test0_scores[detector], test1_scores[detector]
+            for k in KS:
+                for rule in METHODS:
+                    threshold, cal_pfa = calibrate(c0[:, :k], rule)
+                    pfa = float(decisions(t0[:, :k], rule, threshold).mean())
+                    pd = float(decisions(t1[:, :k], rule, threshold).mean())
+                    row = {'snr': snr, 'k': k, 'detector': detector, 'fusion': rule,
+                           'threshold': threshold, 'cal_pfa': cal_pfa, 'test_pfa': pfa,
+                           'pd': pd, 'target_pfa': TARGET_PFA, 'pfa_comparable': abs(pfa-TARGET_PFA) <= 0.03,
+                           'n_cal_h0': len(c0), 'n_test_h0': len(t0), 'n_test_h1': len(t1)}
+                    rows.append(row)
+                    if snr == -10:
+                        key = f'{detector}_k{k}_{rule}'
+                        curves[key] = roc_curve(c0[:, :k], t0[:, :k], t1[:, :k], rule)
+        print(f'Evaluated SNR={snr:+d} dB', flush=True)
+    recorded_seed = (training_seed if isinstance(training_info, dict)
+                     and training_info.get('training_seed') == training_seed else None)
+    payload = {'metadata': meta, 'training_seed': recorded_seed,
+               'training': training_info, 'fixed_pfa': rows, 'roc_at_minus10db': curves,
+               }
+    (output / 'metrics.json').write_text(json.dumps(payload, indent=2, allow_nan=False), encoding='utf-8')
+    with (output / 'fixed_pfa.csv').open('w', newline='', encoding='utf-8') as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    return output
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--profile', choices=PROFILES, default='full')
+    parser.add_argument('--regenerate-data', action='store_true')
+    parser.add_argument('--retrain', action='store_true')
+    args = parser.parse_args()
+    print(evaluate(args.profile, args.regenerate_data, args.retrain))
