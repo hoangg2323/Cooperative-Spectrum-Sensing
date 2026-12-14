@@ -1,4 +1,6 @@
-# Cảm nhận phổ hợp tác bằng phát hiện năng lượng và học sâu
+# Cooperative Spectrum Sensing Using Energy Detection and Deep Learning
+
+*Cảm nhận phổ hợp tác bằng phát hiện năng lượng và học sâu*
 
 > **Lịch sử bản nộp.** Bản nộp nhập mã nền từ đồ án trước và trình bày phần mở rộng cooperative sensing thành sáu commit theo chức năng. Các commit được sắp xếp lại sau khi phần mở rộng đã hoàn thành để tiện đối chiếu.
 
@@ -31,8 +33,8 @@ Phần cooperative chạy hoàn toàn bằng Python trên CPU. Cần Python 3.10
 Nếu nhận repo qua nút **Code → Download ZIP**, giải nén và mở thư mục chứa đồng thời `README.md`, `Python/` và `MATLAB/`. Nếu dùng Git, lấy URL từ nút **Code** của repo được gửi để nộp. Ví dụ với repo cooperative hiện có:
 
 ```powershell
-git clone https://github.com/hoangg2323/Deep-Learning-based-Spectrum-Sensing-2.git
-cd .\Deep-Learning-based-Spectrum-Sensing-2
+git clone https://github.com/hoangg2323/Cooperative-Spectrum-Sensing.git
+cd .\Cooperative-Spectrum-Sensing
 ```
 
 Khi dùng repo có tên khác, thay URL và tên thư mục ở hai lệnh trên. Chạy `Test-Path .\Python\run_cooperative_experiments.py` để kiểm tra bạn đang ở đúng thư mục. Lệnh cần trả về `True`.
@@ -98,7 +100,7 @@ Trên một bản clone mới, script tự sinh dữ liệu, huấn luyện Smal
 
 ### Tải sẵn bộ dữ liệu NPZ full
 
-[Tải cooperative-dataset-full.zip (138 MiB)](https://github.com/hoangg2323/Deep-Learning-based-Spectrum-Sensing-2/releases/download/dataset-full-v1/cooperative-dataset-full.zip) từ [GitHub Release dataset-full-v1](https://github.com/hoangg2323/Deep-Learning-based-Spectrum-Sensing-2/releases/tag/dataset-full-v1).
+[Tải cooperative-dataset-full.zip (138 MiB)](https://github.com/hoangg2323/Cooperative-Spectrum-Sensing/releases/download/dataset-full-v1/cooperative-dataset-full.zip) từ [GitHub Release dataset-full-v1](https://github.com/hoangg2323/Cooperative-Spectrum-Sensing/releases/tag/dataset-full-v1).
 
 Gói ZIP gồm 18 tệp NPZ cho sáu mức SNR. Mỗi mức có `train.npz`, `cal.npz` và `test.npz`. Gói cũng có `metadata.json` và `training_split.json` để giữ cùng cấu hình và cách chia train/validation.
 
