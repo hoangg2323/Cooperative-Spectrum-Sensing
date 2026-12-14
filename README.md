@@ -96,6 +96,25 @@ Trên một bản clone mới, script tự sinh dữ liệu, huấn luyện Smal
 
 ## Tái tạo kết quả
 
+### Tải sẵn bộ dữ liệu NPZ full
+
+[Tải cooperative-dataset-full.zip (138 MiB)](https://github.com/hoangg2323/Deep-Learning-based-Spectrum-Sensing-2/releases/download/dataset-full-v1/cooperative-dataset-full.zip) từ [GitHub Release dataset-full-v1](https://github.com/hoangg2323/Deep-Learning-based-Spectrum-Sensing-2/releases/tag/dataset-full-v1).
+
+Gói ZIP gồm 18 tệp NPZ cho sáu mức SNR. Mỗi mức có `train.npz`, `cal.npz` và `test.npz`. Gói cũng có `metadata.json` và `training_split.json` để giữ cùng cấu hình và cách chia train/validation.
+
+Từ thư mục gốc của bản clone, giải nén với PowerShell. Thay đường dẫn ZIP nếu bạn lưu ở vị trí khác.
+
+```powershell
+$datasetZip = Join-Path $env:USERPROFILE 'Downloads/cooperative-dataset-full.zip'
+Expand-Archive -LiteralPath $datasetZip -DestinationPath .
+Test-Path .\Python\cooperative_data\full\snr_-10\test.npz
+.\.venv\Scripts\python.exe Python\run_cooperative_experiments.py
+```
+
+`Test-Path` cần trả về `True`. Lệnh chạy dùng lại các tệp NPZ đã giải nén và huấn luyện SmallConNet nếu chưa có checkpoint. Để dùng dữ liệu tải về, chạy lệnh trên với cấu hình mặc định. Cờ `--regenerate-data` sẽ sinh lại dữ liệu.
+
+### Chạy lại thí nghiệm
+
 Nếu chỉ cần đối chiếu số liệu với hình, dùng bộ kết quả có sẵn trong mục bên dưới. Lệnh chạy `full` ghi lại các tệp trong cùng thư mục kết quả, nên chạy trên một bản sao riêng nếu muốn giữ bộ kết quả tham chiếu để so sánh.
 
 1. Dùng cấu hình mặc định để tạo bộ `full`. Nếu dữ liệu và checkpoint đã có, chương trình dùng lại chúng để chạy đánh giá và tạo hình.
