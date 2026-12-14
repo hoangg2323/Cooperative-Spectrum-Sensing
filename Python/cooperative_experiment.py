@@ -3,6 +3,7 @@ import argparse
 import csv
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +11,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from cooperative_data import PROFILES, generate
+from cooperative_data import PROFILES, energy_feature, generate, observation_features
 from models.small_connet import SmallConNet
 
 RESULTS_ROOT = Path(__file__).resolve().parents[1] / 'results' / 'cooperative'
@@ -198,6 +199,62 @@ def roc_curve(cal0: np.ndarray, test0: np.ndarray, test1: np.ndarray, rule: str)
     tpr = [float(decisions(test1, rule, float(t)).mean()) for t in thresholds]
     return {'threshold': thresholds.tolist(), 'pfa': fpr, 'pd': tpr}
 
+def reporting(scores: np.ndarray, rule: str, threshold: float, pe: float,
+              rng: np.random.Generator) -> np.ndarray:
+    bits = scores > threshold
+    if pe:
+        bits = np.logical_xor(bits, rng.random(bits.shape) < pe)
+    return fused(bits, rule)
+
+def calibrate_with_errors(cal0: np.ndarray, rule: str, pe: float, rng: np.random.Generator,
+                          target: float = TARGET_PFA) -> tuple:
+    """Pick the local threshold whose global Pfa, after bit flips, is closest to target.
+
+    The fusion center is assumed to know pe. One flip pattern is drawn for the
+    calibration set and reused for every candidate threshold. Returns
+    (threshold, calibration Pfa, lowest Pfa reachable at any threshold); the last
+    value exposes floors such as OR's 1 - (1 - pe)^K.
+    """
+    flips = rng.random(cal0.shape) < pe
+    source = cal0.ravel()
+    candidates = np.unique(np.r_[np.nextafter(float(source.min()), -np.inf),
+                                 np.quantile(source, np.linspace(0, 1, 1001)),
+                                 float(source.max())])
+    pfas = np.array([fused(np.logical_xor(cal0 > t, flips), rule).mean() for t in candidates])
+    best = int(np.argmin(np.abs(pfas - target) + 1e-9 * (pfas > target)))
+    return float(candidates[best]), float(pfas[best]), float(pfas.min())
+
+def measure_local_cost(model: SmallConNet, device: torch.device, snr: int,
+                       n: int = 200, seed: int = 909) -> dict:
+    """Per-user cost in ms, processing one observation at a time as a real user would.
+
+    ED needs only block energies and their mean. DL needs the full 64x4 features
+    and one batch-size-1 SmallConNet forward pass. The cost does not depend on
+    the signal content, so noise observations at this SNR are used.
+    """
+    rng = np.random.default_rng(seed)
+    observations = rng.normal(0, np.sqrt(0.5 / 10 ** (snr / 10)), (n, 1280))
+
+    def per_call_ms(function, items) -> float:
+        for item in items[:10]:
+            function(item)
+        start = time.perf_counter()
+        for item in items:
+            function(item)
+        return (time.perf_counter() - start) * 1000 / len(items)
+
+    energies = [energy_feature(y) for y in observations]
+    features = torch.from_numpy(np.stack([observation_features(y) for y in observations]))
+    features = features.unsqueeze(1).unsqueeze(1).to(device)  # n x (1, 1, 64, 4)
+    model.eval()
+    with torch.no_grad():
+        dl_local = per_call_ms(
+            lambda x: torch.softmax(model(prepare(x)), 1)[0, 1].item(), features)
+    return {'ed': {'feature_ms_per_user': per_call_ms(energy_feature, observations),
+                   'local_ms_per_user': per_call_ms(np.mean, energies)},
+            'dl': {'feature_ms_per_user': per_call_ms(observation_features, observations),
+                   'local_ms_per_user': dl_local}}
+
 def evaluate(profile: str = 'full', regenerate: bool = False, retrain: bool = False,
              training_seed: int = 2026, checkpoint_dir: Path | None = None,
              output_dir: Path | None = None) -> Path:
@@ -208,7 +265,11 @@ def evaluate(profile: str = 'full', regenerate: bool = False, retrain: bool = Fa
         folder, snrs, profile != 'full', retrain, training_seed, checkpoint_dir)
     output = RESULTS_ROOT / profile if output_dir is None else Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
-    rows, curves = [], {}
+    rows, curves, error_rows, runtime_rows = [], {}, [], []
+    recalibrated_rows = []
+    rng = np.random.default_rng(404)
+    # Separate stream so the fixed-threshold reporting rows stay reproducible.
+    recal_rng = np.random.default_rng(405)
     for snr in snrs:
         cal = load_split(folder, snr, 'cal')
         test = load_split(folder, snr, 'test')
@@ -230,17 +291,66 @@ def evaluate(profile: str = 'full', regenerate: bool = False, retrain: bool = Fa
                     if snr == -10:
                         key = f'{detector}_k{k}_{rule}'
                         curves[key] = roc_curve(c0[:, :k], t0[:, :k], t1[:, :k], rule)
+                        if rule in HARD:
+                            for pe in (0, 0.05, 0.10):
+                                error_rows.append({'snr': snr, 'k': k, 'detector': detector,
+                                                   'fusion': rule, 'pe': pe, 'threshold': threshold,
+                                                   'pfa': float(reporting(t0[:, :k], rule, threshold, pe, rng).mean()),
+                                                   'pd': float(reporting(t1[:, :k], rule, threshold, pe, rng).mean())})
+                            for pe in (0, 0.05, 0.10):
+                                if pe:
+                                    recal_threshold, recal_cal_pfa, floor = calibrate_with_errors(
+                                        c0[:, :k], rule, pe, recal_rng)
+                                else:
+                                    recal_threshold, recal_cal_pfa, floor = threshold, cal_pfa, 0.0
+                                recal_pfa = float(reporting(t0[:, :k], rule, recal_threshold, pe, recal_rng).mean())
+                                recal_pd = float(reporting(t1[:, :k], rule, recal_threshold, pe, recal_rng).mean())
+                                recalibrated_rows.append({
+                                    'snr': snr, 'k': k, 'detector': detector, 'fusion': rule,
+                                    'pe': pe, 'threshold': recal_threshold,
+                                    'cal_pfa': recal_cal_pfa, 'min_reachable_cal_pfa': floor,
+                                    'pfa': recal_pfa, 'pd': recal_pd,
+                                    'pfa_comparable': abs(recal_pfa - TARGET_PFA) <= 0.03})
+        if snr == -10:
+            cost = measure_local_cost(model, device, snr)
+            for detector in ('ed', 'dl'):
+                feature_ms = cost[detector]['feature_ms_per_user']
+                local_ms = cost[detector]['local_ms_per_user']
+                for k in KS:
+                    scores = test1_scores[detector][:, :k]
+                    for rule in METHODS:
+                        threshold = next(r['threshold'] for r in rows if r['snr']==snr and r['k']==k
+                                         and r['detector']==detector and r['fusion']==rule)
+                        start = time.perf_counter()
+                        for _ in range(100):
+                            decisions(scores, rule, threshold)
+                        fusion_ms = (time.perf_counter()-start)*1000/(100*len(scores))
+                        runtime_rows.append({'detector': detector, 'k': k, 'fusion': rule,
+                                             'feature_ms_per_user': feature_ms,
+                                             'local_ms_per_user': local_ms,
+                                             'fusion_ms_per_trial': fusion_ms,
+                                             # All K users computed one after another (total compute).
+                                             'estimated_ms_per_trial': k*(feature_ms+local_ms)+fusion_ms,
+                                             # Users run in parallel; radio delay still excluded.
+                                             'parallel_latency_ms': feature_ms+local_ms+fusion_ms,
+                                             'report_bits_per_trial': k if rule in HARD else 32*k,
+                                             'model_parameters': 0 if detector=='ed' else sum(p.numel() for p in model.parameters())})
         print(f'Evaluated SNR={snr:+d} dB', flush=True)
     recorded_seed = (training_seed if isinstance(training_info, dict)
                      and training_info.get('training_seed') == training_seed else None)
     payload = {'metadata': meta, 'training_seed': recorded_seed,
                'training': training_info, 'fixed_pfa': rows, 'roc_at_minus10db': curves,
-               }
+               'reporting_error_at_minus10db': error_rows,
+               'reporting_error_recalibrated_at_minus10db': recalibrated_rows,
+               'runtime_at_minus10db': runtime_rows}
     (output / 'metrics.json').write_text(json.dumps(payload, indent=2, allow_nan=False), encoding='utf-8')
-    with (output / 'fixed_pfa.csv').open('w', newline='', encoding='utf-8') as file:
-        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    for name, data in (('fixed_pfa.csv', rows), ('reporting_error.csv', error_rows),
+                       ('reporting_error_recalibrated.csv', recalibrated_rows),
+                       ('runtime.csv', runtime_rows)):
+        with (output / name).open('w', newline='', encoding='utf-8') as file:
+            writer = csv.DictWriter(file, fieldnames=list(data[0]))
+            writer.writeheader()
+            writer.writerows(data)
     return output
 
 if __name__ == '__main__':
